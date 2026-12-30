@@ -36,6 +36,7 @@
 #include "test_common.h"
 #include "test_cert.h"
 #include "prog.h"
+#include "bourne_tx.h"
 
 #if HAVE_REGEX
 #ifndef WIN32
@@ -672,7 +673,7 @@ send_headers (struct lsquic_stream *stream, lsquic_stream_ctx_t *st_h)
     };
     if (0 != lsquic_stream_send_headers(stream, &headers, 0))
     {
-        LSQ_ERROR("cannot send headers: %s", strerror(errno));
+        LSQ_INFO("cannot send headers: %s", strerror(errno));
         return -1;
     }
 
@@ -801,11 +802,13 @@ http_server_on_write (lsquic_stream_t *stream, lsquic_stream_ctx_t *st_h)
                 {
                     LSQ_NOTICE("cannot write: goaway received");
                     lsquic_stream_close(stream);
+                    return;
                 }
                 else
                 {
                     LSQ_ERROR("write error: %s", strerror(errno));
-                    exit(1);
+                    lsquic_stream_close(stream);
+                    return;
                 }
             }
             if (bytes_left(st_h) > 0)
@@ -828,7 +831,10 @@ http_server_on_write (lsquic_stream_t *stream, lsquic_stream_ctx_t *st_h)
     else
     {
         if (0 != send_headers(stream, st_h))
-            exit(1);
+        {
+            lsquic_stream_close(stream);
+            return;
+        }
     }
 }
 
@@ -2073,6 +2079,17 @@ main (int argc, char **argv)
 
     prog_init(&prog, LSENG_SERVER|LSENG_HTTP, &server_ctx.sports,
                                             &http_server_if, &server_ctx);
+    {
+        const char *ifname = getenv("BOURNE_IFACE");
+        if (!ifname || !ifname[0])
+            ifname = "eth1";
+        if (0 != bourne_tx_init(ifname))
+        {
+            perror("bourne_tx_init");
+            exit(EXIT_FAILURE);
+        }
+        prog.prog_api.ea_packets_out = bourne_packets_out;
+    }
 
     while (-1 != (opt = getopt(argc, argv, PROG_OPTS "y:Y:n:p:r:w:P:x:J:h"
 #if HAVE_OPEN_MEMSTREAM
@@ -2191,6 +2208,7 @@ main (int argc, char **argv)
 
     s = prog_run(&prog);
     prog_cleanup(&prog);
+    bourne_tx_cleanup();
 
 #if HAVE_REGEX
     if (!server_ctx.document_root)
